@@ -1,0 +1,279 @@
+image: node:22
+
+stages:
+  - prepare
+  - linting
+  - testing
+  - building
+  - deploy-staging
+  - deploy-production
+
+variables:
+  FRONTEND_NODE_MODULES: "$CI_PROJECT_DIR/frontend/node_modules"
+  FRONTEND_CACHE_DIR: "$CI_PROJECT_DIR/frontend/.yarn/cache"
+  PIP_CACHE_DIR: "$CI_PROJECT_DIR/.pip-cache"
+
+cache:
+  key: "${CI_COMMIT_REF_SLUG}-${CI_COMMIT_SHA}"
+  paths:
+    - $FRONTEND_NODE_MODULES
+    - $FRONTEND_CACHE_DIR
+    - $PIP_CACHE_DIR
+
+############################
+# PREPARE
+############################
+
+cache frontend dependencies:
+  stage: prepare
+  interruptible: true
+  script:
+    - cd frontend
+    - yarn install --cache-folder $FRONTEND_CACHE_DIR --frozen-lockfile
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+      when: always
+    - changes:
+        - "frontend/package.json"
+        - "frontend/yarn.lock"
+        - "frontend/src/**/*"
+  cache:
+    policy: push
+    key: "$CI_COMMIT_REF_SLUG-$CI_PIPELINE_ID"
+    paths:
+      - $FRONTEND_NODE_MODULES
+      - $FRONTEND_CACHE_DIR
+  tags:
+    - rehearsal
+
+cache backend dependencies:
+  image: python:3.11
+  stage: prepare
+  interruptible: true
+  script:
+    - cd backend
+    - pip install -r requirements.txt --cache-dir $PIP_CACHE_DIR
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+      when: always
+    - changes:
+        - "backend/**/*"
+        - "backend/requirements.txt"
+  cache:
+    policy: push
+    key: "$CI_COMMIT_REF_SLUG-python-$CI_PIPELINE_ID"
+    paths:
+      - $PIP_CACHE_DIR
+  tags:
+    - rehearsal
+
+############################
+# LINTING
+############################
+
+check frontend types:
+  stage: linting
+  interruptible: true
+  script:
+    - cd frontend
+    - yarn tsc
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+      when: always
+    - changes:
+        - "frontend/src/**/*"
+  cache:
+    policy: pull
+    key: "$CI_COMMIT_REF_SLUG-$CI_PIPELINE_ID"
+    paths:
+      - $FRONTEND_NODE_MODULES
+      - $FRONTEND_CACHE_DIR
+  tags:
+    - rehearsal
+
+check frontend style:
+  stage: linting
+  interruptible: true
+  script:
+    - cd frontend
+    - yarn prettier -c src/**/*
+    - yarn eslint src
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+      when: always
+    - changes:
+        - "frontend/src/**/*"
+  cache:
+    policy: pull
+    key: "$CI_COMMIT_REF_SLUG-$CI_PIPELINE_ID"
+    paths:
+      - $FRONTEND_NODE_MODULES
+      - $FRONTEND_CACHE_DIR
+  tags:
+    - rehearsal
+
+check backend style:
+  image: python:3.11
+  stage: linting
+  interruptible: true
+  before_script:
+    - pip install ruff black
+  script:
+    - cd backend
+    - ruff check .
+    - black --check .
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+      when: always
+    - changes:
+        - "backend/**/*"
+  cache:
+    policy: pull
+    key: "$CI_COMMIT_REF_SLUG-python-$CI_PIPELINE_ID"
+    paths:
+      - $PIP_CACHE_DIR
+  tags:
+    - rehearsal
+
+############################
+# TESTING
+############################
+
+run frontend tests:
+  stage: testing
+  interruptible: true
+  script:
+    - cd frontend
+    - yarn test:ci
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+      when: always
+    - changes:
+        - "frontend/src/**/*"
+  cache:
+    policy: pull
+    key: "$CI_COMMIT_REF_SLUG-$CI_PIPELINE_ID"
+    paths:
+      - $FRONTEND_NODE_MODULES
+      - $FRONTEND_CACHE_DIR
+  artifacts:
+    reports:
+      junit:
+        - frontend/junit.xml
+  tags:
+    - rehearsal
+
+run backend tests:
+  image: python:3.11
+  stage: testing
+  interruptible: true
+  before_script:
+    - pip install -r backend/requirements.txt
+    - pip install pytest
+  script:
+    - cd backend
+    - pytest
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+      when: always
+    - changes:
+        - "backend/**/*"
+  cache:
+    policy: pull
+    key: "$CI_COMMIT_REF_SLUG-python-$CI_PIPELINE_ID"
+    paths:
+      - $PIP_CACHE_DIR
+  artifacts:
+    reports:
+      junit:
+        - backend/junit.xml
+  tags:
+    - rehearsal
+
+############################
+# BUILDING
+############################
+
+build frontend:
+  image: node:22
+  stage: building
+  interruptible: true
+  script:
+    - cd frontend
+    - yarn build
+  artifacts:
+    paths:
+      - frontend/dist
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+      when: always
+    - changes:
+        - "frontend/**/*"
+  cache:
+    policy: pull
+    key: "$CI_COMMIT_REF_SLUG-$CI_PIPELINE_ID"
+    paths:
+      - $FRONTEND_NODE_MODULES
+      - $FRONTEND_CACHE_DIR
+  tags:
+    - rehearsal
+
+build backend:
+  image: python:3.11
+  stage: building
+  interruptible: true
+  before_script:
+    - pip install -r backend/requirements.txt
+  script:
+    - cd backend
+    - python -m py_compile main.py
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+      when: always
+    - changes:
+        - "backend/**/*"
+  cache:
+    policy: pull
+    key: "$CI_COMMIT_REF_SLUG-python-$CI_PIPELINE_ID"
+    paths:
+      - $PIP_CACHE_DIR
+  tags:
+    - rehearsal
+
+############################
+# STAGING DEPLOYMENT
+############################
+
+deploy staging:
+  stage: deploy-staging
+  interruptible: true
+  rules:
+    - if: '$CI_COMMIT_BRANCH == "develop"'
+      when: always
+  script:
+    - echo "Deploying frontend to Vercel staging..."
+    - echo "Deploying backend to Railway staging..."
+  tags:
+    - rehearsal-deployer
+  environment:
+    name: Staging
+    url: https://staging.rehearsal-app.com
+
+############################
+# PRODUCTION DEPLOYMENT
+############################
+
+deploy production:
+  stage: deploy-production
+  interruptible: false
+  rules:
+    - if: '$CI_COMMIT_BRANCH == "main"'
+      when: always
+  script:
+    - echo "Deploying frontend to Vercel production..."
+    - echo "Deploying backend to Railway production..."
+  tags:
+    - production-deployer
+  environment:
+    name: Production
+    url: https://rehearsal-app.com
